@@ -5,6 +5,17 @@ Nexus projesindeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) standardına uymaktadır.
 
 ---
+
+## [1.2.0] - 2026-08-28
+
+### Added (Eklenenler)
+
+* **Canlı Bağış Bildirim Widget'ı (Overlay):** OBS ve yayın yazılımları için tarayıcı kaynağı (Browser Source) uyumlu modern, neon parlamalı ve duyarlı alert arayüzü eklendi.
+* **Kuyruk ve Durum Yönetimi (Pending API):** `/api/donates` endpoint'i üzerinden `scope: pending` başlığı ile bekleyen bağışları sorgulama (`GET`) ve ekrana basılan bağışları kuyruktan temizleme (`DELETE`) mekanizması kuruldu.
+* **Akıllı Sıralama ve Döngü Mimarisi:** Gelen bağışların üst üste binmesini önleyen, her alert için 7 saniye ekranda kalma ve bağışlar arası 3 saniyelik dinlenme payı bırakan asenkron döngü yapısı geliştirildi.
+* **Dinamik Ses ve Efekt Entegrasyonu:** Bağış geldiğinde otomatik tetiklenen ve 3. saniyede kontrollü şekilde sonlanan bildirim sesi (`/static/sounds/donate.mp3`) entegrasyonu sağlandı.
+* **Tipografi ve Görsel Hiyerarşi:** `Caacupe One` font desteğiyle Türkçe karakter uyumu sağlandı; bağışçı nicki, tutar ve mesaj için özelleştirilmiş neon turkuaz ve sarı renk paleti uygulandı.
+
 ## [1.1.0] - 2026-08-18
 
 ### Added (Eklenenler)
