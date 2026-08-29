@@ -28,7 +28,7 @@ Bu proje [Semantic Versioning](https://semver.org/lang/tr/) standardına uymakta
 ## [1.2.0] - 2026-08-28
 
 ### Added (Eklenenler)
-
+Ş
 * **Canlı Bağış Bildirim Widget'ı (Overlay):** OBS ve yayın yazılımları için tarayıcı kaynağı (Browser Source) uyumlu modern, neon parlamalı ve duyarlı alert arayüzü eklendi.
 * **Kuyruk ve Durum Yönetimi (Pending API):** `/api/donates` endpoint'i üzerinden `scope: pending` başlığı ile bekleyen bağışları sorgulama (`GET`) ve ekrana basılan bağışları kuyruktan temizleme (`DELETE`) mekanizması kuruldu.
 * **Akıllı Sıralama ve Döngü Mimarisi:** Gelen bağışların üst üste binmesini önleyen, her alert için 7 saniye ekranda kalma ve bağışlar arası 3 saniyelik dinlenme payı bırakan asenkron döngü yapısı geliştirildi.
