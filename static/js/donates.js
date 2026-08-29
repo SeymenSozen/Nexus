@@ -1,5 +1,5 @@
 const API_URL = '/api/donates';
-const alertSound = new Audio('/static/sounds/alert.mp3');
+const alertSound = new Audio('/static/sounds/donate.mp3');
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 

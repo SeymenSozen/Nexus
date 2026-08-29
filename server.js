@@ -8,6 +8,8 @@ require('dotenv').config();
 
 const app = express();  
 app.use(cors());
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 app.use('/static', express.static(path.join(__dirname, 'static')))
 const HOST = process.env.HOST || os.hostname();
 const PORT = process.env.PORT || 5000;
@@ -37,8 +39,10 @@ console.log(pc.green(`[+] API Key: ${API_KEY}`))
 
 // Başlangıçta tüm listeyi çekicek
 let lastDonateID = "";
+let lastRewardID = "";
 let donates = []
 let pendingDonates = []
+let pendingRewards = []
 let totalDonates = 0
 
 async function fetchAndProcessDonates() {
@@ -189,6 +193,44 @@ async function baslat() {
 
 baslat();
 // Api Rotaları
+app.post('/api/rewards',(req,res) =>{
+    const payload = req.body;
+    
+    if (!payload || !payload.id) {
+        return res.status(400).json({
+            success:false,
+            statusCode:400,
+            error: 'Veri belirtilmedi veya id geçersiz'
+        });
+    };
+
+    const isAlreadyQueued = pendingRewards.some(item => item.id === payload.id);
+    if (isAlreadyQueued || payload.id === lastRewardID) {
+        return res.status(409).json({
+            success: false,
+            error: 'Bu ödül zaten kuyrukta veya işlendi.'
+        });
+    };
+    pendingRewards.push({
+        id: payload.id,
+        event: payload.event,
+        title: payload.title,
+        username: payload.username,
+        user_id: payload.user_id,
+        channel_id: payload.channel_id,
+        input: payload.input || 'None',
+        color: payload.color || '#00f2fe',
+        channel_chat_id: payload.channel_chat_id,
+        createdAt: new Date().toISOString()
+    });
+    console.log(`[KICK REWARD] ${payload.username} -> "${payload.title}" kullandı. (ID: ${payload.id})`);
+    return res.status(201).json({
+        success:true,
+        message:'Ödül başarıyla kuyruğa eklendi',
+        id: payload.id,
+        queue_size: pendingRewards.length
+    });
+});
 
 app.get('/api/status', (req,res) => {
     res.json({
@@ -232,6 +274,13 @@ app.get('/api/donates', (req, res) => {
             error: 'Geçersiz scope'
         });
     };
+});
+
+app.get('/api/rewards', (req, res) => {
+    return res.status(200).json({
+        success: true,
+        data: pendingRewards
+    });
 });
 
 app.delete('/api/donates',(req,res) =>{
@@ -279,13 +328,35 @@ app.delete('/api/donates',(req,res) =>{
     }
 
 });
+app.delete('/api/rewards', (req, res) => {
+    const targetId = req.headers['id'];
+
+    if (!targetId) {
+        return res.status(400).json({
+            success: false,
+            message: 'Silinecek reward id başlığı eksik.'
+        });
+    }
+
+    pendingRewards = pendingRewards.filter(item => item.id !== targetId);
+    lastRewardID = targetId;
+
+    return res.json({
+        success: true,
+        message: `Ödül (${targetId}) silindi.`,
+        last_id: lastRewardID
+    });
+});
+
 
 // Html Rotaları
 app.get('/donates',(req,res) =>{
     res.sendFile(path.join(__dirname,'templates','donates.html'));
 });
 
-
+app.get('/rewards',(req,res) =>{
+    res.sendFile(path.join(__dirname,'templates','rewards.html'))
+})
 
 app.listen(PORT,() =>{
     console.log(pc.green(`[+] Nexus Widget ${HOST}:${PORT} üzerinde çalışıyor!`))

@@ -1,0 +1,120 @@
+@import url('https://fonts.googleapis.com/css2?family=Caacupe+One&display=swap');
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    background-color: transparent;
+    font-family: 'Caacupe One', cursive, sans-serif;
+    overflow: hidden;
+}
+
+#widget-container {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Ana Kutu (Koyu Zümrüt / Gece Petrolü Gradyanı) */
+.reward-box {
+    position: relative;
+    background: linear-gradient(180deg, rgba(8, 28, 26, 0.96) 0%, rgba(4, 16, 18, 0.98) 100%);
+    border: 2px solid #00f2fe;
+    box-shadow: 0 0 25px rgba(0, 242, 254, 0.35), 0 0 10px rgba(83, 252, 24, 0.2), inset 0 0 15px rgba(0, 242, 254, 0.08);
+    border-radius: 16px;
+    padding: 34px 28px 22px 28px;
+    min-width: 520px;
+    max-width: 650px;
+    min-height: 135px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    text-align: center;
+    transition: opacity 0.4s ease, transform 0.4s ease;
+    opacity: 1;
+    transform: scale(1);
+}
+
+.reward-box.hidden {
+    display: none;
+    opacity: 0;
+    transform: scale(0.9);
+}
+
+/* Üst Rozet (Turkuaz - Neon Yeşil Kontrastı) */
+.reward-badge {
+    position: absolute;
+    top: -24px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 48px;
+    height: 48px;
+    background-color: #041415;
+    border: 2px solid #53fc18;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 15px rgba(83, 252, 24, 0.6);
+}
+
+.badge-icon {
+    font-size: 20px;
+}
+
+/* 1. Satır: Başlık */
+.reward-header {
+    font-size: 25px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 7px;
+}
+
+/* 2. Satır: Mesaj Alanı */
+.reward-body {
+    font-size: 20px;
+    line-height: 1.4;
+    word-break: break-word;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* Kullanıcı Adı (Elektrik Turkuaz) */
+.username {
+    color: #00f2fe;
+    font-weight: bold;
+    text-shadow: 0 0 10px rgba(0, 242, 254, 0.75);
+}
+
+/* Ödül Adı (Canlı Neon Kick Yeşili) */
+.title {
+    color: #53fc18;
+    font-weight: bold;
+    text-shadow: 0 0 10px rgba(83, 252, 24, 0.75);
+}
+
+/* Bağlayıcı Kelimeler ("kullandı ve", "diyor." -> Mat Soluk Nane Yeşili) */
+.reward-header .text,
+.reward-body .text {
+    color: #72cca8;
+    text-shadow: none;
+}
+
+/* Kullanıcı Mesajı (Parlak Camgöbeği / Aqua Yeşili) */
+.input {
+    color: #38ef7d;
+    font-weight: 500;
+    text-shadow: 0 0 8px rgba(56, 239, 125, 0.6);
+}

@@ -6,6 +6,25 @@ Bu proje [Semantic Versioning](https://semver.org/lang/tr/) standardına uymakta
 
 ---
 
+## [1.3.0] - 2026-08-29
+
+### Added
+- **Kick Channel Rewards Desteği:** Kick canlı yayın kanal puanı/ödül kullanım bildirimleri için tam teşekküllü widget sistemi eklendi.
+- **Ödül API Uç Noktaları:**
+  - `POST /api/rewards`: Bot üzerinden tetiklenen ödülleri doğrulayarak kuyruğa alma ve 409 çakışma kontrolü.
+  - `GET /api/rewards`: Bekleyen ödül kuyruğunu listeleme.
+  - `DELETE /api/rewards`: Ekranda gösterilen ödülü kuyruktan çıkarma ve son ID takibi.
+- **Frontend & Görsel Katman:**
+  - `templates/rewards.html`: Ödül bildirimleri için DOM şablonu.
+  - `static/css/rewards.css`: Kick temalı koyu petrol, neon yeşil ve elektrik turkuaz renk paletine sahip cam efekti arayüz tasarımı.
+  - `static/js/rewards.js`: Dinamik ses fallback mekanizmalı, asenkron kuyruk dinleme döngüsü (5 saniye gösterim süresi).
+- **Dinamik Ses Motoru:**
+  - Ödül başlığına özel ses dosyası arama (`/static/sounds/{slug}.mp3`).
+  - Dosya bulunamadığında veya hata durumunda otomatik varsayılan (`reward.mp3`) fallback desteği.
+
+### Changed
+- `server.js` Express middleware yapılandırması güncellendi (`express.json()` ve `express.urlencoded()` gövde çözümleme eklendi).
+- `/rewards` rotası statik şablon render edecek şekilde bağlandı.
 ## [1.2.0] - 2026-08-28
 
 ### Added (Eklenenler)
