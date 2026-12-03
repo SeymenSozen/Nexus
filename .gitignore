@@ -1,6 +1,20 @@
-node_modules
-tmp
+# Bağımlılıklar ve Kilit Dosyaları
+node_modules/
+package-lock.json
+
+# Ortam Değişkenleri (Sadece .env.example paylaşılır)
+.env*
+!.env.example
+
+# Geçici Dosyalar, Testler ve Loglar
+tests/
+tmp/
+database/
+logs/
+*.log
+*.todo
+*.bak
+
+# İşletim Sistemi Dosyaları
 .DS_Store
-.env
-.todo
-.bak
+Thumbs.db

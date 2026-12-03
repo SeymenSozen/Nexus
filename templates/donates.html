@@ -8,21 +8,17 @@
 </head>
 <body>
     <div id="widget-container">
-        <div id="donate-box" class="donate-box hidden">
-            <div class="donate-badge">
-                <span class="badge-icon">💎</span>
+        <div id="donate-alert" class="donate-alert">
+            <!-- Üstteki Dikdörtgen GIF -->
+            <div class="gif-wrapper">
+                <img id="donate-gif" src="/static/img/donate.gif" alt="Donate GIF">
             </div>
-            <div class="donate-header">
-                <span id="nick" class="nick"></span>
-                <span id="amount" class="amount"></span>
-                <span class="text">TL gönderdi ve</span>
-            </div>
-            <div class="donate-body">
-                <span id="message" class="message"></span>
-                <span class="text">diyor.</span>
-            </div>
+
+            <!-- Tek Parça Cümle Yapısı -->
+            <div id="donate-sentence" class="donate-sentence"></div>
         </div>
     </div>
+
     <script src="/static/js/donates.js"></script>
 </body>
 </html>

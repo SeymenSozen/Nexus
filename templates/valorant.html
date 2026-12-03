@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nexus Valorant Rank Widget</title>
+    <link rel="stylesheet" href="/static/css/valorant.css">
+</head>
+<body>
+    <div id="valorant-widget" class="valo-widget hidden">
+        <!-- Üstte Rank Logosu -->
+        <div class="rank-icon-box">
+            <img id="rank-icon" src="" alt="Rank Icon">
+        </div>
+
+        <!-- Ortada Sadece Rank Adı -->
+        <div id="rank-name" class="rank-name">Platinum 1</div>
+
+        <!-- Barın Üstünde Geçen Maç Değişimi -->
+        <div class="last-match-row">
+            <span class="last-match-label">Geçen Maç:</span>
+            <span id="last-change" class="last-change neutral">0 KP</span>
+        </div>
+
+        <!-- Altta KP İlerleme Barı -->
+        <div class="kp-bar-wrapper">
+            <div class="kp-bar-track">
+                <div id="kp-bar-fill" class="kp-bar-fill" style="width: 0%;"></div>
+            </div>
+            <div class="kp-bar-text">
+                <span id="current-kp">0</span> / 100 KP
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/valorant.js"></script>
+</body>
+</html>

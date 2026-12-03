@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Caacupe+One&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@700;900&display=swap');
 
 * {
     margin: 0;
@@ -6,111 +6,88 @@
     box-sizing: border-box;
 }
 
-body {
-    background-color: transparent;
-    font-family: 'Caacupe One', cursive, sans-serif;
+html, body {
+    background: transparent !important;
+    background-color: transparent !important;
+    font-family: 'Montserrat', sans-serif;
     overflow: hidden;
 }
 
 #widget-container {
     width: 100vw;
     height: 100vh;
+    background: transparent;
     display: flex;
     align-items: center;
     justify-content: center;
 }
 
-.donate-box {
-    position: relative;
-    background: linear-gradient(180deg, rgba(22, 24, 29, 0.96) 0%, rgba(12, 13, 16, 0.98) 100%);
-    border: 2px solid #00f2fe;
-    box-shadow: 0 0 20px rgba(0, 242, 254, 0.35), inset 0 0 15px rgba(0, 242, 254, 0.05);
-    border-radius: 16px;
-    padding: 34px 28px 22px 28px;
-    min-width: 520px;
-    max-width: 650px;
-    min-height: 135px;
+/* Ana Kapsayıcı */
+.donate-alert {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 10px;
     text-align: center;
-    transition: opacity 0.4s ease, transform 0.4s ease;
-    opacity: 1;
-    transform: scale(1);
-}
+    max-width: 850px;
+    padding: 24px;
+    background: transparent;
 
-.donate-box.hidden {
-    display: none;
     opacity: 0;
-    transform: scale(0.9);
+    transform: translateY(30px) scale(0.92);
+    pointer-events: none;
+    transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
-.donate-badge {
-    position: absolute;
-    top: -24px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 48px;
-    height: 48px;
-    background-color: #0f1015;
-    border: 2px solid #00f2fe;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 0 15px rgba(0, 242, 254, 0.6);
+.donate-alert.show {
+    opacity: 1;
+    transform: translateY(0) scale(1);
 }
 
-.badge-icon {
-    font-size: 20px;
+/* Dikdörtgen GIF Alanı (Arka plansız ve gölgesiz tamamen şeffaf) */
+.gif-wrapper {
+    width: 440px;
+    height: 260px;
+    margin-bottom: 22px;
+    border-radius: 18px;
+    overflow: hidden;
+    background: transparent;
 }
 
-.donate-header {
-    font-size: 25px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 7px;
+.gif-wrapper img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: transparent;
+    display: block;
 }
 
-.donate-body {
-    font-size: 20px;
+/* Birleşik Tek Cümle Alanı */
+.donate-sentence {
+    font-size: 34px;
+    font-weight: 800;
     line-height: 1.4;
+    color: #e2e8f0;
     word-break: break-word;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 6px;
+    text-shadow: 
+        0 3px 6px rgba(0, 0, 0, 0.95),
+        0 0 18px rgba(0, 0, 0, 0.9);
 }
 
-.nick {
-    color: #01ccd7;
-    font-weight: bold;
-    text-shadow: 0 0 10px rgba(0, 206, 217, 0.7);
+/* Kişi Adı (Turkuaz) */
+.highlight-nick {
+    color: #00f2fe;
+    font-weight: 900;
 }
 
-.amount {
-    color: #dd8a17;
-    font-weight: bold;
-    text-shadow: 0 0 10px rgba(222, 140, 25, 0.7);
+/* Para Tutarı (Sarı) */
+.highlight-amount {
+    color: #ffbe0b;
+    font-weight: 900;
 }
 
-.donate-header .text {
-    color: #94a3b8;
-    text-shadow: none; 
-}
-
-.message {
-    color: #ffea00;
-    font-weight: 500;
-    text-shadow: 0 0 4px rgba(255, 170, 0, 0.8), 0 0 12px rgba(255, 234, 0, 0.4);
-}
-
-.donate-body .text {
-    color: #94a3b8;
-    text-shadow: none;
+/* Kullanıcının Mesajı (Parlak Beyaz) */
+.highlight-message {
+    color: #ffffff;
+    font-weight: 900;
 }

@@ -1,0 +1,114 @@
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&display=swap');
+
+:root {
+    --bar-color: #00f2fe;
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+html, body {
+    background: transparent !important;
+    background-color: transparent !important;
+    font-family: 'Montserrat', sans-serif;
+    overflow: hidden;
+    width: 100vw;
+    height: 100vh;
+}
+
+.bar-wrapper {
+    width: 100%;
+    max-width: 680px;
+    padding: 16px 20px;
+    margin: 0 auto;
+    background: transparent;
+}
+
+/* Üst Bilgi Satırı */
+.bar-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    margin-bottom: 8px;
+    padding: 0 4px;
+    text-shadow: 
+        0 2px 5px rgba(0, 0, 0, 0.98),
+        0 0 14px rgba(0, 0, 0, 0.9);
+}
+
+.target-text {
+    font-size: 20px;
+    font-weight: 900;
+    color: #ffffff;
+    letter-spacing: 0.4px;
+}
+
+.amount-info {
+    font-size: 18px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+
+.percentage-badge {
+    color: var(--bar-color);
+    font-weight: 900;
+    margin-left: 4px;
+}
+
+/* Bootstrap Progress Çerçevesi */
+.custom-progress {
+    height: 30px;
+    background-color: rgba(15, 23, 42, 0.85) !important;
+    border: 2px solid rgba(255, 255, 255, 0.25);
+    border-radius: 999px;
+    overflow: hidden;
+    position: relative;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.85);
+    transition: box-shadow 0.3s ease, border-color 0.3s ease, transform 0.3s ease;
+}
+
+/* Bootstrap Progress Bar Dolgu Kısmı */
+.custom-bar-fill {
+    background-color: var(--bar-color) !important;
+    transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.4s ease;
+    position: relative;
+    overflow: hidden;
+}
+
+/* Bağış Geldiğinde / Tutar Arttığında Parlama Efekti */
+.custom-progress.glow-update {
+    border-color: #ffffff;
+    box-shadow: 
+        0 0 22px var(--bar-color),
+        0 0 45px var(--bar-color),
+        inset 0 0 12px rgba(255, 255, 255, 0.8);
+    transform: scale(1.02);
+}
+
+.custom-bar-fill.glow-update::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(
+        90deg,
+        transparent,
+        rgba(255, 255, 255, 0.85),
+        transparent
+    );
+    animation: shimmerSweep 1.1s ease-out forwards;
+}
+
+@keyframes shimmerSweep {
+    0% {
+        left: -100%;
+    }
+    100% {
+        left: 120%;
+    }
+}
