@@ -3,7 +3,33 @@
 Nexus projesindeki tüm önemli değişiklikler bu dosyada belgelenecektir.
 
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) standardına uymaktadır.
+## [2.0.0] - 2026-12-04
 
+### Major Architecture & Security Leap (Hermes Bridge & Zero-Trust HTTPS/WSS)
+Bu sürümle birlikte **Nexus**, tek yönlü bir overlay sunucusundan çıkarak harici servislerle (Chara Discord Botu vb.) çift yönlü ve kriptografik olarak doğrulanmış haberleşebilen **Hermes Dış Köprü** mimarisine geçmiştir. Mimari kırılım ve güvenlik katmanı nedeniyle sürüm doğrudan **2.0.0** olarak yükseltilmiştir.
+
+### Added
+- **Hermes Dış Köprü Mimarisi (`widgets/hermes.js`):**
+  - Ana overlay trafiğinden tamamen izole edilmiş, ayrı bir HTTPS portu (`HERMES_PORT=33339`) üzerinden çalışan bağımsız dış iletişim sunucusu (`/api/hermes`) devreye alındı.
+  - **Ed25519 Pubkey İmza Doğrulaması:** Gelen her isteğin zaman damgası (`X-Hermes-Timestamp`), açık anahtarı (`X-Hermes-Pubkey`) ve kriptografik imzası (`X-Hermes-Signature`) doğrulanmadan hiçbir uç noktaya erişim izni verilmez; Replay saldırılarına karşı 60 saniyelik zaman penceresi koruması eklendi.
+  - **İnteraktif Terminal Pubkey Onayı:** Sisteme ilk kez bağlanmaya çalışan yabancı açık anahtarlar terminal üzerinde `E/H` onayı bekler ve onaylanan istemciler `auth/hermes_clients.json` dosyasına kalıcı olarak mühürlenir.
+- **Canlı Kar Yağışı & Kış Etkinliği Overlay Sistemi (`/snowfall` & `/api/snow`):**
+  - Discord sunucusundaki kış etkinliğiyle tam senkronize çalışan `/snowfall` tarayıcı kaynağı arayüzü eklendi.
+  - Hermes üzerinden tetiklenen `SNOW_SCHEDULED` (yaklaşan fırtına sayacı/zamanlaması), `SNOW_START` (canlı fırtına başlatma), `SNOW_SURVIVOR` (sığınağa ulaşıp jeton ve çarpan kazanan kullanıcı bildirimi) ve `SNOW_STOP` (fırtına bitişi) olayları gerçek zamanlı olarak WebSocket istemcilerine yayınlanır.
+- **Zero-Trust HTTPS & WSS Katmanı ve Otomatik Self-Signed Sertifika Üretimi:**
+  - Yerel ağ ve VPN arayüzlerini (`127.0.0.1`, yerel LAN IP'leri ve hostname) SAN (Subject Alternative Name) olarak içeren 10 yıllık RSA-2048 TLS sertifikası (`auth/cert.pem`, `auth/key.pem`) ilk açılışta `openssl` ile otomatik üretilir.
+  - **Cihaz Parmak İzi + PIN / Terminal Onaylı Oturumlar:** Tarayıcı veya OBS Browser Source üzerinden yapılan ilk bağlantılarda cihaz parmak izi hesaplanır, kullanıcıya bekleme ekranı (`templates/unauthorized.html`) gösterilir ve terminal üzerinden `E` veya 6 haneli PIN girilerek onaylanan cihazlara 30 günlük HMAC imzalı `nexus_session` çerezi tanımlanır.
+- **Platform Duyarlı Cloudflare TLS Bypass (`got-scraping`):**
+  - Linux ve Raspberry Pi (`process.platform !== 'darwin'`) ortamlarında ByNoGame API isteklerinin Cloudflare WAF (HTTP 403) engeline takılmaması için masaüstü Chrome TLS parmak izi enjeksiyonu eklendi.
+
+### Changed
+- **Gerçek Zamanlı WebSocket (`WSS`) Mimarisine Geçiş:** Polling (sürekli HTTP sorgulama) yükü kaldırılarak tüm bağışlar (`DONATE_NEW`), ödüller (`REWARD_NEW`), bağış barı (`DONATE_BAR_UPDATE`), Top 5 (`TOP5_UPDATE`), Valorant MMR (`VALORANT_UPDATE`), OBS durumu (`OBS_STATUS`) ve kar yağışı olayları tek bir WebSocket akışı (`INITIAL_SYNC` + anlık event paketleri) üzerinden birleştirildi.
+- **OBS Tarayıcı Kaynağı URL'leri Sadeleştirildi:** Token karmaşası kaldırılarak `/valorant`, `/donates`, `/donate-bar`, `/top5`, `/rewards` ve `/snowfall` adresleri temiz URL yapısıyla doğrudan erişilebilir hale getirildi.
+- `.env.example` ve `.gitignore` dosyaları Hermes, TLS sertifika dizini (`auth/`) ve yeni güvenlik parametrelerine göre yeniden düzenlendi.
+
+### Breaking Changes
+- Tüm HTTP ve WebSocket bağlantıları düz `HTTP/WS` yerine zorunlu şifreli `HTTPS/WSS` protokolüne taşınmıştır.
+- Harici servislerin `/api/hermes/*` uç noktalarını kullanabilmesi için Ed25519 anahtar çiftiyle imzalanmış istek göndermesi ve Nexus terminalinden bir defaya mahsus onay alması zorunludur.
 ---
 ## [1.4.0] - 2026-12-03
 

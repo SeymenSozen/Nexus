@@ -1,25 +1,34 @@
+const https = require('https');
+const fs = require('fs');
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const pc = require('picocolors');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
+const { execFileSync } = require('child_process');
+const { WebSocketServer, WebSocket } = require('ws');
 const { OBSWebSocket } = require('obs-websocket-js');
+const { createHermesBridge } = require('./widgets/hermes');
 
 require('dotenv').config({ quiet: true });
 
-const app = express();  
-app.use(cors());
+const app = express();
+
+app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use('/static', express.static(path.join(__dirname, 'static')));
 
 const HOST = process.env.HOST || os.hostname();
-const PORT = process.env.PORT || 5000;
+const PORT = Number(process.env.PORT) || 33330;
 const API_KEY = process.env.API_KEY || 'none';
 const LIMIT = Number(process.env.LIMIT) || 100;
 const IGNORE_TEST_DONATES = process.env.IGNORE_TEST_DONATES === 'true';
 const COUNT_TEST_DONATES = process.env.COUNT_TEST_DONATES === 'true';
+const HERMES_ACTIVATE = (process.env.HERMES_ACTIVATE ?? process.env.USE_HERMES ?? 'true').toLowerCase() !== 'false';
+const HERMES_PORT = Number(process.env.HERMES_PORT) || 33339;
 
 // Donate Bar Ayarları
 const DONATE_BAR_START_DATE = (process.env.DONATE_BAR_START_DATE || '').trim();
@@ -38,6 +47,7 @@ const OBS_HOST = process.env.OBS_HOST || '192.168.1.103';
 const OBS_PORT = process.env.OBS_PORT || 33335;
 const OBS_PASSWORD = process.env.OBS_PASSWORD || '';
 const OBS_URL = `ws://${OBS_HOST}:${OBS_PORT}`;
+const OBS_CONNECT_TIMEOUT_MS = 10000;
 
 // Valorant (HenrikDev) Ayarları
 const HENRIK_API_KEY = process.env.HENRIK_API_KEY || '';
@@ -50,7 +60,421 @@ if (!API_KEY || API_KEY === 'none') {
     process.exit(1);
 }
 
-// Türkçe ("30 Kasım 2026"), noktalı ("30.11.2026") ve ISO ("2026-11-30") tarihleri çözen yardımcı
+// ==========================================
+// TLS SERTİFİKASI VE İÇ GÜVENLİK (auth/)
+// ==========================================
+const AUTH_DIR = path.join(__dirname, 'auth');
+const SECRET_FILE_PATH = path.join(AUTH_DIR, 'nexus.secret');
+const TRUSTED_DEVICES_PATH = path.join(AUTH_DIR, 'trusted_devices.json');
+const CERT_PATH = path.join(AUTH_DIR, 'cert.pem');
+const KEY_PATH = path.join(AUTH_DIR, 'key.pem');
+
+function ensureAuthDir() {
+    if (!fs.existsSync(AUTH_DIR)) {
+        fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
+    }
+}
+
+function loadOrGenerateInternalSecret() {
+    ensureAuthDir();
+    if (fs.existsSync(SECRET_FILE_PATH)) {
+        const existing = fs.readFileSync(SECRET_FILE_PATH, 'utf8').trim();
+        if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.createHash('sha256').update(crypto.randomBytes(64)).digest('hex');
+    fs.writeFileSync(SECRET_FILE_PATH, generated + '\n', { encoding: 'utf8', mode: 0o600 });
+    return generated;
+}
+
+function loadOrGenerateTLSCert() {
+    ensureAuthDir();
+    if (fs.existsSync(CERT_PATH) && fs.existsSync(KEY_PATH)) {
+        const existingCert = fs.readFileSync(CERT_PATH, 'utf8');
+        const existingKey = fs.readFileSync(KEY_PATH, 'utf8');
+        if (existingCert.includes('BEGIN CERTIFICATE') && existingKey.includes('BEGIN')) {
+            console.log(pc.green(`[TLS] Mevcut HTTPS sertifikası yüklendi (auth/cert.pem).`));
+            return { cert: existingCert, key: existingKey };
+        }
+    }
+
+    console.log(pc.yellow(`[TLS] Yerel ağ için self-signed HTTPS sertifikası üretiliyor...`));
+
+    const sanEntries = [
+        'DNS:localhost',
+        `DNS:${HOST}`,
+        `DNS:${os.hostname()}`,
+        'IP:127.0.0.1'
+    ];
+
+    const nets = os.networkInterfaces();
+    for (const iface of Object.values(nets)) {
+        for (const net of iface || []) {
+            if (net.family === 'IPv4' && !net.internal) {
+                sanEntries.push(`IP:${net.address}`);
+            }
+        }
+    }
+
+    const uniqueSan = Array.from(new Set(sanEntries)).join(',');
+
+    execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-days', '3650',
+        '-nodes',
+        '-keyout', KEY_PATH,
+        '-out', CERT_PATH,
+        '-subj', `/CN=${HOST}`,
+        '-addext', `subjectAltName=${uniqueSan}`
+    ], { stdio: 'ignore' });
+
+    fs.chmodSync(CERT_PATH, 0o600);
+    fs.chmodSync(KEY_PATH, 0o600);
+    console.log(pc.green(`[TLS] HTTPS sertifikası oluşturuldu -> auth/cert.pem (${uniqueSan})`));
+
+    return {
+        cert: fs.readFileSync(CERT_PATH, 'utf8'),
+        key: fs.readFileSync(KEY_PATH, 'utf8')
+    };
+}
+
+const INTERNAL_SECRET = loadOrGenerateInternalSecret();
+const tlsOptions = loadOrGenerateTLSCert();
+const server = https.createServer(tlsOptions, app);
+
+// ==========================================
+// CİHAZ PARMAK İZİ (PUBKEY BENZERİ) & OTURUM YÖNETİMİ
+// ==========================================
+let trustedDevices = {};
+if (fs.existsSync(TRUSTED_DEVICES_PATH)) {
+    try {
+        trustedDevices = JSON.parse(fs.readFileSync(TRUSTED_DEVICES_PATH, 'utf8'));
+    } catch (_) {}
+}
+
+function saveTrustedDevices() {
+    ensureAuthDir();
+    fs.writeFileSync(TRUSTED_DEVICES_PATH, JSON.stringify(trustedDevices, null, 2), { mode: 0o600 });
+}
+
+function normalizeIp(rawIp) {
+    if (!rawIp) return 'unknown';
+    return rawIp.replace(/^::ffff:/, '');
+}
+
+function computeDeviceFingerprint(req) {
+    const ip = normalizeIp(req.socket.remoteAddress);
+    const ua = req.headers['user-agent'] || 'unknown-ua';
+    const lang = req.headers['accept-language'] || 'unknown-lang';
+    const secUa = req.headers['sec-ch-ua'] || '';
+    const raw = `${ip}|${ua}|${lang}|${secUa}`;
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    return {
+        ip,
+        ua,
+        fingerprint: hash,
+        shortFp: `SHA256:${hash.slice(0, 12)}`
+    };
+}
+
+function parseCookies(cookieHeader) {
+    const list = {};
+    if (!cookieHeader) return list;
+    cookieHeader.split(';').forEach((cookie) => {
+        const parts = cookie.split('=');
+        const key = parts.shift().trim();
+        if (key) list[key] = decodeURIComponent(parts.join('='));
+    });
+    return list;
+}
+
+function signSessionToken(deviceId, fingerprint) {
+    const payload = `${deviceId}.${fingerprint}`;
+    const sig = crypto.createHmac('sha256', INTERNAL_SECRET).update(payload).digest('hex');
+    return `${payload}.${sig}`;
+}
+
+function verifySessionCookie(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies['nexus_session'];
+    if (!token) return null;
+
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+
+    const [deviceId, fingerprint, providedSig] = parts;
+    const expectedSig = crypto.createHmac('sha256', INTERNAL_SECRET).update(`${deviceId}.${fingerprint}`).digest('hex');
+
+    const a = Buffer.from(providedSig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    const deviceRecord = trustedDevices[deviceId];
+    if (!deviceRecord || !deviceRecord.approved) return null;
+
+    return deviceRecord;
+}
+
+// Bekleyen terminal onay kuyruğu
+const pendingApprovals = new Map();
+let activeTerminalApproval = null;
+let hermesBridge = null;
+
+function promptNextTerminalApproval() {
+    if (activeTerminalApproval || isWaitingForUserPrompt) return;
+
+    const nextEntry = Array.from(pendingApprovals.values()).find(item => item.status === 'pending');
+    if (!nextEntry) return;
+
+    activeTerminalApproval = nextEntry;
+    const rl = readline.createInterface({
+        input: process.stdin,
+        output: process.stdout
+    });
+
+    console.log(pc.bgBlue(pc.white(`\n [BAĞLANTI ONAYI GEREKLİ] `)));
+    console.log(pc.cyan(`  Kaynak Adres : `) + pc.bold(pc.white(`${nextEntry.ip}:${nextEntry.port}`)));
+    console.log(pc.cyan(`  Cihaz İzleri : `) + pc.gray(`${nextEntry.shortFp} (${nextEntry.ua.slice(0, 45)}...)`));
+    console.log(pc.cyan(`  Onay Kodu    : `) + pc.bold(pc.yellow(nextEntry.pin)));
+
+    rl.question(pc.yellow(`[?] Bağlantıya izin verilsin mi? (E veya ${nextEntry.pin} = Evet / H = Hayır): `), (answer) => {
+        rl.close();
+        const clean = answer.trim();
+
+        if (clean.toLowerCase() === 'e' || clean === nextEntry.pin) {
+            const deviceId = crypto.randomBytes(12).toString('hex');
+            trustedDevices[deviceId] = {
+                deviceId,
+                approved: true,
+                ip: nextEntry.ip,
+                fingerprint: nextEntry.fingerprint,
+                shortFp: nextEntry.shortFp,
+                ua: nextEntry.ua,
+                approvedAt: new Date().toISOString()
+            };
+            saveTrustedDevices();
+
+            nextEntry.status = 'approved';
+            nextEntry.deviceId = deviceId;
+            console.log(pc.green(`[+] ONAYLANDI! ${nextEntry.ip} (${nextEntry.shortFp}) güvenilir cihazlara eklendi.`));
+        } else {
+            nextEntry.status = 'denied';
+            console.log(pc.red(`[!] REDDEDİLDİ! ${nextEntry.ip} (${nextEntry.shortFp}) engellendi (403).`));
+        }
+
+        activeTerminalApproval = null;
+        promptNextTerminalApproval();
+    });
+}
+
+// ==========================================
+// YETKİLENDİRME MIDDLEWARE'LERİ
+// ==========================================
+function requireApiAuth(req, res, next) {
+    const sessionDevice = verifySessionCookie(req);
+    if (sessionDevice) {
+        req.trustedDevice = sessionDevice;
+        return next();
+    }
+
+    const authHeader = req.headers['authorization'] || '';
+    if (authHeader.startsWith('Bearer ')) {
+        const token = authHeader.slice(7).trim();
+        const a = Buffer.from(token, 'utf8');
+        const b = Buffer.from(INTERNAL_SECRET, 'utf8');
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+            return next();
+        }
+        return res.status(403).json({ success: false, statusCode: 403, error: 'Forbidden: Geçersiz anahtar.' });
+    }
+
+    return res.status(401).json({ success: false, statusCode: 401, error: 'Unauthorized: Oturum onaylanmamış.' });
+}
+
+function requireOverlayAuth(req, res, next) {
+    const sessionDevice = verifySessionCookie(req);
+    if (sessionDevice) {
+        return next();
+    }
+
+    const devInfo = computeDeviceFingerprint(req);
+    const remotePort = req.socket.remotePort || 0;
+
+    const existingApproved = Object.values(trustedDevices).find(
+        d => d.approved && d.fingerprint === devInfo.fingerprint
+    );
+
+    if (existingApproved) {
+        const cookieVal = signSessionToken(existingApproved.deviceId, existingApproved.fingerprint);
+        res.cookie('nexus_session', cookieVal, {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'lax',
+            maxAge: 30 * 24 * 60 * 60 * 1000
+        });
+        return next();
+    }
+
+    let existingReq = Array.from(pendingApprovals.values()).find(
+        item => item.fingerprint === devInfo.fingerprint && item.status === 'pending'
+    );
+
+    if (!existingReq) {
+        const reqId = crypto.randomBytes(12).toString('hex');
+        const pin = String(crypto.randomInt(100000, 999999));
+
+        existingReq = {
+            reqId,
+            pin,
+            ip: devInfo.ip,
+            port: remotePort,
+            fingerprint: devInfo.fingerprint,
+            shortFp: devInfo.shortFp,
+            ua: devInfo.ua,
+            status: 'pending',
+            deviceId: null,
+            createdAt: Date.now()
+        };
+
+        pendingApprovals.set(reqId, existingReq);
+
+        setTimeout(() => {
+            const current = pendingApprovals.get(reqId);
+            if (current && current.status === 'pending') {
+                current.status = 'expired';
+            }
+        }, 60000);
+
+        promptNextTerminalApproval();
+    }
+
+    return res.status(202).send(
+        fs.readFileSync(path.join(__dirname, 'templates', 'unauthorized.html'), 'utf8')
+            .replace("params.get('state') || 'pending'", `'pending'`)
+            .replace("params.get('reqId') || ''", `'${existingReq.reqId}'`)
+            .replace("params.get('pin') || ''", `'${existingReq.pin}'`)
+    );
+}
+
+app.get('/api/auth/poll', (req, res) => {
+    const reqId = String(req.query.reqId || '');
+    const record = pendingApprovals.get(reqId);
+
+    if (!record) {
+        return res.status(404).json({ status: 'expired' });
+    }
+
+    if (record.status === 'approved' && record.deviceId) {
+        const cookieVal = signSessionToken(record.deviceId, record.fingerprint);
+        res.cookie('nexus_session', cookieVal, {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'lax',
+            maxAge: 30 * 24 * 60 * 60 * 1000
+        });
+        pendingApprovals.delete(reqId);
+        return res.status(200).json({ status: 'approved' });
+    }
+
+    if (record.status === 'denied') {
+        pendingApprovals.delete(reqId);
+        return res.status(403).json({ status: 'denied' });
+    }
+
+    if (record.status === 'expired') {
+        pendingApprovals.delete(reqId);
+        return res.status(401).json({ status: 'expired' });
+    }
+
+    return res.status(202).json({ status: 'pending' });
+});
+
+// ==========================================
+// WEBSOCKET SUNUCUSU (WSS - COOKIE / BEARER KORUMALI)
+// ==========================================
+const wss = new WebSocketServer({
+    server,
+    verifyClient: (info, done) => {
+        const sessionDevice = verifySessionCookie(info.req);
+        if (sessionDevice) {
+            done(true);
+            return;
+        }
+
+        const authHeader = info.req.headers['authorization'] || '';
+        if (authHeader.startsWith('Bearer ')) {
+            const token = authHeader.slice(7).trim();
+            const a = Buffer.from(token, 'utf8');
+            const b = Buffer.from(INTERNAL_SECRET, 'utf8');
+            if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+                done(true);
+                return;
+            }
+        }
+
+        done(false, 401, 'Unauthorized: Cihaz onaylanmamış');
+    }
+});
+
+function broadcastWS(event, data) {
+    const packet = JSON.stringify({
+        event,
+        timestamp: new Date().toISOString(),
+        data
+    });
+
+    wss.clients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN) {
+            client.send(packet);
+        }
+    });
+}
+
+wss.on('connection', (ws, req) => {
+    const clientIp = normalizeIp(req.socket.remoteAddress);
+    console.log(pc.cyan(`[WSS] İstemci bağlandı (${clientIp}) | Aktif istemci: ${wss.clients.size}`));
+
+    ws.send(JSON.stringify({
+        event: 'INITIAL_SYNC',
+        timestamp: new Date().toISOString(),
+        data: {
+            donateBar: getDonateBarPayload(),
+            top5: {
+                title: TOP5_TITLE,
+                startDate: top5StartDate ? top5StartDate.toISOString() : null,
+                list: getTop5Donors()
+            },
+            valorant: valorantState,
+            snowEvent: hermesBridge ? hermesBridge.getSnowState() : { active: false },
+            pendingDonates,
+            pendingRewards
+        }
+    }));
+
+    ws.on('message', (rawMsg) => {
+        try {
+            const msg = JSON.parse(rawMsg.toString());
+            if (msg.action === 'ACK_DONATE' && msg.id) {
+                pendingDonates = pendingDonates.filter(item => item.id !== msg.id);
+                broadcastWS('DONATE_ACKED', { id: msg.id });
+            } else if (msg.action === 'ACK_REWARD' && msg.id) {
+                pendingRewards = pendingRewards.filter(item => item.id !== msg.id);
+                lastRewardID = msg.id;
+                broadcastWS('REWARD_ACKED', { id: msg.id });
+            } else if (msg.action === 'PING') {
+                ws.send(JSON.stringify({ event: 'PONG', timestamp: new Date().toISOString() }));
+            }
+        } catch (_) {
+            ws.send(JSON.stringify({ event: 'ERROR', statusCode: 400, error: 'Bad Request: Geçersiz JSON formatı' }));
+        }
+    });
+
+    ws.on('close', () => {
+        console.log(pc.gray(`[WSS] İstemci ayrıldı (${clientIp}) | Aktif istemci: ${wss.clients.size}`));
+    });
+});
+
+// ==========================================
+// TARİH VE PAYLOAD YARDIMCILARI
+// ==========================================
 function parseFlexibleDate(dateStr) {
     if (!dateStr || dateStr.toLowerCase() === 'none') return null;
 
@@ -85,11 +509,9 @@ function parseFlexibleDate(dateStr) {
     return isNaN(fallback.getTime()) ? null : fallback;
 }
 
-// Donate Bar Başlangıç Tarihi (Günümüze kadar)
 const barStartDate = parseFlexibleDate(DONATE_BAR_START_DATE);
 if (barStartDate) barStartDate.setHours(0, 0, 0, 0);
 
-// Top 5 Başlangıç Tarihi (Günümüze kadar)
 const top5StartDate = parseFlexibleDate(TOP5_START_DATE);
 if (top5StartDate) top5StartDate.setHours(0, 0, 0, 0);
 
@@ -105,6 +527,55 @@ const fetchHeaders = {
     "Referer": "https://www.bynogame.com/"
 };
 
+// Linux / Raspberry Pi üzerinde Cloudflare TLS 403 engelini aşmak için got-scraping sarmalayıcısı
+let gotScrapingFn = null;
+let gotScrapingChecked = false;
+
+async function fetchByNoGameJson(url) {
+    if (process.platform !== 'darwin') {
+        if (!gotScrapingChecked) {
+            gotScrapingChecked = true;
+            try {
+                const mod = await import('got-scraping');
+                gotScrapingFn = mod.gotScraping;
+                console.log(pc.cyan(`[ByNoGame] Platform (${process.platform}): Cloudflare TLS bypass (got-scraping) aktif.`));
+            } catch (_) {
+                console.warn(pc.yellow(`[ByNoGame] got-scraping paketi bulunamadı, standart fetch kullanılıyor (npm i got-scraping önerilir).`));
+            }
+        }
+
+        if (gotScrapingFn) {
+            const response = await gotScrapingFn({
+                url,
+                method: 'GET',
+                headers: fetchHeaders,
+                headerGeneratorOptions: {
+                    browsers: [{ name: 'chrome', minVersion: 120 }],
+                    operatingSystems: ['macos', 'windows'],
+                    devices: ['desktop'],
+                    locales: ['tr-TR', 'en-US']
+                },
+                throwHttpErrors: false,
+                timeout: { request: 15000 }
+            });
+
+            if (response.statusCode < 200 || response.statusCode >= 300) {
+                return { ok: false, status: response.statusCode, data: null };
+            }
+            return { ok: true, status: response.statusCode, data: JSON.parse(response.body) };
+        }
+    }
+
+    const res = await fetch(url, {
+        method: 'GET',
+        headers: fetchHeaders
+    });
+    if (!res.ok) {
+        return { ok: false, status: res.status, data: null };
+    }
+    return { ok: true, status: res.status, data: await res.json() };
+}
+
 // Durum Değişkenleri
 let lastDonateID = "";
 let lastRewardID = "";
@@ -113,7 +584,6 @@ let pendingDonates = [];
 let pendingRewards = [];
 let totalDonates = 0;
 
-// Top 5 için bağışçı toplamları haritası
 const donorTotalsMap = new Map();
 
 function getTop5Donors() {
@@ -128,7 +598,23 @@ function getTop5Donors() {
         }));
 }
 
-// Valorant Anlık Durum Objesi
+function getDonateBarPayload() {
+    const percentage = DONATE_BAR_TARGET_AMOUNT > 0
+        ? Math.min(100, Number(((totalDonates / DONATE_BAR_TARGET_AMOUNT) * 100).toFixed(2)))
+        : 0;
+
+    return {
+        currentAmount: totalDonates,
+        targetAmount: DONATE_BAR_TARGET_AMOUNT,
+        targetText: DONATE_BAR_TARGET_TEXT,
+        color: DONATE_BAR_COLOR,
+        animation: DONATE_BAR_ANIMATION,
+        percentage,
+        startDate: barStartDate ? barStartDate.toISOString() : null,
+        countTestDonates: COUNT_TEST_DONATES
+    };
+}
+
 let valorantState = {
     ready: false,
     name: VALO_NAME,
@@ -142,7 +628,6 @@ let valorantState = {
     lastUpdated: null
 };
 
-// Kontrol Bayrakları
 let forceRunWithoutStream = !OBS_STREAM_CHECK;
 let isDonateLoopRunning = false;
 let isValorantLoopRunning = false;
@@ -150,7 +635,6 @@ let obsAuthFailed = false;
 let isWaitingForUserPrompt = false;
 let onObsAutoReadyCallback = null;
 
-// OBS Anlık Durum Objesi
 let obsState = {
     connected: false,
     authFailed: false,
@@ -203,12 +687,40 @@ function askOrAutoStart(query) {
 }
 
 function canFetchExternalAPIs() {
+    if (wss.clients.size === 0) return false;
     return forceRunWithoutStream || (obsState.connected && obsState.isStreaming);
 }
 
 // ==========================================
 // OBS WEBSOCKET YÖNETİCİSİ
 // ==========================================
+function connectObsWithTimeout(url, password, timeoutMs = OBS_CONNECT_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            obs.disconnect().catch(() => {});
+            reject(new Error('OBS_CONNECT_TIMEOUT'));
+        }, timeoutMs);
+
+        obs.connect(url, password)
+            .then((info) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(info);
+            })
+            .catch((err) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            });
+    });
+}
+
 async function syncObsStatus() {
     if (!OBS_STREAM_CHECK || !obsState.connected) return;
     try {
@@ -233,6 +745,8 @@ async function syncObsStatus() {
             totalFrames: streamStatus.outputTotalFrames,
             lastUpdated: new Date().toISOString()
         };
+
+        broadcastWS('OBS_STATUS', obsState);
 
         if (obsState.isStreaming && isWaitingForUserPrompt && onObsAutoReadyCallback) {
             onObsAutoReadyCallback();
@@ -274,6 +788,7 @@ obs.on('ConnectionClosed', () => {
     obsState.isStreaming = false;
     obsState.isRecording = false;
     obsState.lastUpdated = new Date().toISOString();
+    broadcastWS('OBS_STATUS', obsState);
 
     if (obsPollInterval) {
         clearInterval(obsPollInterval);
@@ -287,8 +802,13 @@ obs.on('StreamStateChanged', (data) => {
     if (!OBS_STREAM_CHECK) return;
     obsState.isStreaming = data.outputActive;
     obsState.lastUpdated = new Date().toISOString();
+    broadcastWS('OBS_STATUS', obsState);
 
     if (data.outputActive) {
+        if (OBS_STREAM_CHECK && forceRunWithoutStream) {
+            forceRunWithoutStream = false;
+        }
+
         if (isWaitingForUserPrompt && onObsAutoReadyCallback) {
             onObsAutoReadyCallback();
             return;
@@ -310,16 +830,17 @@ obs.on('CurrentProgramSceneChanged', (data) => {
     if (!OBS_STREAM_CHECK) return;
     obsState.currentScene = data.sceneName;
     obsState.lastUpdated = new Date().toISOString();
+    broadcastWS('OBS_STATUS', obsState);
 });
 
 async function reconnectOBS() {
     if (!OBS_STREAM_CHECK || obsState.connected || obsAuthFailed) return;
 
     try {
-        await obs.connect(OBS_URL, OBS_PASSWORD);
+        await connectObsWithTimeout(OBS_URL, OBS_PASSWORD, OBS_CONNECT_TIMEOUT_MS);
         obsState.connected = true;
         obsState.authFailed = false;
-        
+
         await syncObsStatus();
         startObsPolling();
 
@@ -353,7 +874,7 @@ async function reconnectOBS() {
 }
 
 // ==========================================
-// VALORANT (HENRIKDEV) MMR DÖNGÜSÜ (30 SN + RATE LIMIT KORUMASI)
+// VALORANT (HENRIKDEV) MMR DÖNGÜSÜ
 // ==========================================
 async function fetchValorantLoop() {
     if (!HENRIK_API_KEY || !VALO_NAME || !VALO_TAG) {
@@ -372,7 +893,7 @@ async function fetchValorantLoop() {
             continue;
         }
 
-        let nextDelayMs = 30000; // Standart 30 saniyede bir güncelleme
+        let nextDelayMs = 30000;
 
         try {
             const res = await fetch(url, {
@@ -383,11 +904,10 @@ async function fetchValorantLoop() {
                 }
             });
 
-            if (res.status === 429) {
-                // Rate limit aşılırsa API'nin belirttiği süreyi (veya varsayılan 60 sn) bekle
+            if (res.status === 429 || res.status >= 500) {
                 const retryAfterSec = Number(res.headers.get('retry-after')) || 60;
                 nextDelayMs = retryAfterSec * 1000;
-                console.warn(pc.yellow(`[VALO] Rate Limit (429) uyarısı! ${retryAfterSec} saniye bekleniyor...`));
+                console.warn(pc.yellow(`[VALO] Sunucu / Rate Limit (${res.status}) uyarısı! ${retryAfterSec} saniye bekleniyor...`));
             } else if (res.ok) {
                 const payload = await res.json();
                 const current = payload.data?.current_data;
@@ -412,6 +932,7 @@ async function fetchValorantLoop() {
                     if (prevRank !== valorantState.rankName || prevKp !== valorantState.kp) {
                         const sign = valorantState.lastGameChange >= 0 ? '+' : '';
                         console.log(pc.cyan(`[VALO] Rank Güncellendi: ${valorantState.rankName} (${valorantState.kp} KP | Son Maç: ${sign}${valorantState.lastGameChange} KP)`));
+                        broadcastWS('VALORANT_UPDATE', valorantState);
                     }
                 }
             } else {
@@ -439,7 +960,7 @@ async function fetchAndProcessDonates() {
         let filteredDonations = rawDonations.filter(s => s && typeof s === 'object' && s._id);
 
         if (IGNORE_TEST_DONATES) {
-            filteredDonations = filteredDonations.filter(s => 
+            filteredDonations = filteredDonations.filter(s =>
                 !(s.nickName && s.nickName.toLowerCase() === 'bynogame')
             );
         }
@@ -447,6 +968,9 @@ async function fetchAndProcessDonates() {
         if (!isInitial) {
             filteredDonations.reverse();
         }
+
+        let barChanged = false;
+        let top5Changed = false;
 
         for (let s of filteredDonations) {
             const rawDonateDate = new Date(s.date);
@@ -468,12 +992,11 @@ async function fetchAndProcessDonates() {
             const isTestDonate = cleanNick.toLowerCase() === 'bynogame';
             const canCount = !isTestDonate || COUNT_TEST_DONATES;
 
-            // 1. Donate Bar Başlangıç Tarihi Kontrolü (Günümüze kadar)
             if (canCount && isAfterStartDate(rawDonateDate, barStartDate)) {
                 totalDonates += amount;
+                barChanged = true;
             }
 
-            // 2. Top 5 Bağışçı Başlangıç Tarihi Kontrolü (Günümüze kadar)
             if (canCount && isAfterStartDate(rawDonateDate, top5StartDate)) {
                 const key = cleanNick.toLocaleLowerCase('tr-TR');
                 const existing = donorTotalsMap.get(key);
@@ -488,6 +1011,7 @@ async function fetchAndProcessDonates() {
                         count: 1
                     });
                 }
+                top5Changed = true;
             }
 
             if (isInitial) {
@@ -495,7 +1019,19 @@ async function fetchAndProcessDonates() {
             } else {
                 donates.unshift(donate);
                 pendingDonates.push(donate);
+                broadcastWS('DONATE_NEW', donate);
             }
+        }
+
+        if (!isInitial && barChanged) {
+            broadcastWS('DONATE_BAR_UPDATE', getDonateBarPayload());
+        }
+        if (!isInitial && top5Changed) {
+            broadcastWS('TOP5_UPDATE', {
+                title: TOP5_TITLE,
+                startDate: top5StartDate ? top5StartDate.toISOString() : null,
+                data: getTop5Donors()
+            });
         }
     }
 
@@ -508,19 +1044,17 @@ async function fetchAndProcessDonates() {
         if (initial) {
             let donations = [];
             let i = 0;
+            let initialFailed = false;
             while (true) {
                 try {
                     i++;
-                    let res = await fetch(`https://api.bynogame.com/streamer/donatelist/${API_KEY}?filters=status:1&sort=date:-1&limit=${LIMIT}&page=${i}`, {
-                        method: 'GET',
-                        headers: fetchHeaders
-                    });
-                    if (!res.ok) {
-                        const errText = await res.text();
-                        console.error(pc.red(`[!] Sunucu Yanıtı: ${errText.slice(0, 300)}`));
-                        throw new Error(`HTTP Hatası; Kod: ${res.status}`);
+                    const result = await fetchByNoGameJson(`https://api.bynogame.com/streamer/donatelist/${API_KEY}?filters=status:1&sort=date:-1&limit=${LIMIT}&page=${i}`);
+                    if (!result.ok) {
+                        console.warn(pc.yellow(`[!] ByNoGame İlk Çekim HTTP Hatası (${result.status}) - 30 saniye sonra tekrar denenecek...`));
+                        initialFailed = true;
+                        break;
                     }
-                    let payload = await res.json();
+                    const payload = result.data;
                     const pageItems = Array.isArray(payload.data?.data) ? payload.data.data : [];
                     const pageSize = payload.data?.size || pageItems.length;
 
@@ -529,11 +1063,17 @@ async function fetchAndProcessDonates() {
                     if (pageItems.length > 0) {
                         donations = donations.concat(pageItems);
                     }
-                    if (pageSize < LIMIT || pageItems.length === 0) break; 
+                    if (pageSize < LIMIT || pageItems.length === 0) break;
                 } catch (error) {
                     console.error(pc.red(`[!] Hata oluştu: ${error.message}`));
+                    initialFailed = true;
                     break;
                 }
+            }
+
+            if (initialFailed) {
+                await new Promise(resolve => setTimeout(resolve, 30000));
+                continue;
             }
 
             await processDonates(donations, true);
@@ -547,7 +1087,14 @@ async function fetchAndProcessDonates() {
             console.log(pc.green(`[+] İlk çekim bitti! Toplam: ${donates.length} adet donate çekildi. (Bar: ${totalDonates} TL | Top 5 Kişi Sayısı: ${getTop5Donors().length})`));
             console.log(pc.yellow(`[!] Son donate ID: ${lastDonateID}`));
             console.log(pc.cyan(`[i] İzleme moduna geçiliyor... (10 saniyede bir kontrol edilecek)`));
-            
+
+            broadcastWS('DONATE_BAR_UPDATE', getDonateBarPayload());
+            broadcastWS('TOP5_UPDATE', {
+                title: TOP5_TITLE,
+                startDate: top5StartDate ? top5StartDate.toISOString() : null,
+                data: getTop5Donors()
+            });
+
             initial = false;
         } else {
             await new Promise(resolve => setTimeout(resolve, 10000));
@@ -555,19 +1102,17 @@ async function fetchAndProcessDonates() {
             if (!canFetchExternalAPIs()) continue;
 
             try {
-                let res = await fetch(`https://api.bynogame.com/streamer/donatelist/${API_KEY}?filters=status:1&sort=date:-1&limit=10&page=1`, {
-                    method: 'GET',
-                    headers: fetchHeaders
-                });
-                if (!res.ok) {
-                    const errText = await res.text();
-                    console.error(pc.red(`[!] İzleme HTTP Hatası (${res.status}): ${errText.slice(0, 300)}`));
+                const result = await fetchByNoGameJson(`https://api.bynogame.com/streamer/donatelist/${API_KEY}?filters=status:1&sort=date:-1&limit=10&page=1`);
+                if (!result.ok) {
+                    const backoffMs = (result.status === 429 || result.status >= 500) ? 60000 : 20000;
+                    console.warn(pc.yellow(`[!] ByNoGame İzleme HTTP Hatası (${result.status}) - ${backoffMs / 1000} saniye bekleniyor...`));
+                    await new Promise(resolve => setTimeout(resolve, backoffMs));
                     continue;
                 }
 
-                let payload = await res.json();
+                const payload = result.data;
                 let latestDonations = Array.isArray(payload.data?.data) ? payload.data.data : [];
-                
+
                 if (latestDonations.length === 0) continue;
 
                 let newItems = [];
@@ -579,13 +1124,36 @@ async function fetchAndProcessDonates() {
                 if (newItems.length > 0) {
                     await processDonates(newItems, false);
                     lastDonateID = latestDonations[0]._id;
-                    console.log(pc.yellow(`[!] YENİ BAĞIŞ GELDİ! ${newItems.length} adet bağış pending listesine eklendi. (Yeni Bar Toplamı: ${totalDonates} TL)`));
+                    console.log(pc.yellow(`[!] YENİ BAĞIŞ GELDİ! ${newItems.length} adet bağış WS ile yayınlandı. (Yeni Bar Toplamı: ${totalDonates} TL)`));
                 }
             } catch (error) {
                 console.error(pc.red(`[!] İzleme döngüsünde hata: ${error.message}`));
             }
         }
     }
+}
+
+// ==========================================
+// HERMES DIŞ KÖPRÜ (AYRI PORTTA İZOLE HTTPS SUNUCUSU)
+// ==========================================
+if (HERMES_ACTIVATE) {
+    const hermesApp = express();
+    hermesApp.use(express.json());
+    hermesApp.use(express.urlencoded({ extended: true }));
+
+    hermesBridge = createHermesBridge({
+        broadcastWS,
+        getIsPromptBusy: () => isWaitingForUserPrompt || Boolean(activeTerminalApproval)
+    });
+
+    hermesApp.use('/api/hermes', hermesBridge.router);
+
+    const hermesServer = https.createServer(tlsOptions, hermesApp);
+    hermesServer.listen(HERMES_PORT, () => {
+        console.log(pc.magenta(`[HERMES] Durum: AÇIK (Pubkey + E/H Terminal Onaylı) -> https://${HOST}:${HERMES_PORT}/api/hermes`));
+    });
+} else {
+    console.log(pc.yellow(`[HERMES] Durum: KAPALI (HERMES_ACTIVATE=false)`));
 }
 
 // ==========================================
@@ -602,7 +1170,7 @@ async function baslat() {
         let retryInfo = "";
 
         try {
-            await obs.connect(OBS_URL, OBS_PASSWORD);
+            await connectObsWithTimeout(OBS_URL, OBS_PASSWORD, OBS_CONNECT_TIMEOUT_MS);
             obsState.connected = true;
             obsState.authFailed = false;
             await syncObsStatus();
@@ -619,7 +1187,10 @@ async function baslat() {
             obsState.connected = false;
             const msg = err.message || String(err);
 
-            if (msg.toLowerCase().includes('authentication')) {
+            if (msg === 'OBS_CONNECT_TIMEOUT') {
+                errorReason = `OBS ile bağlantı kurulamadı (10 saniye zaman aşımı - ${OBS_URL} yanıt vermiyor).`;
+                retryInfo = "[i] OBS bağlantısı arka planda 30 saniyede bir yeniden denenecek.";
+            } else if (msg.toLowerCase().includes('authentication')) {
                 obsAuthFailed = true;
                 obsState.authFailed = true;
                 errorReason = "OBS WebSocket kimlik doğrulama hatası (Authentication failed - Şifre yanlış).";
@@ -637,13 +1208,12 @@ async function baslat() {
             console.log(pc.red(`\n[!] UYARI: ${errorReason}`));
             console.log(pc.cyan(retryInfo));
             console.log(pc.gray(`[i] Dış API'lere (ByNoGame / HenrikDev) gereksiz istek atmamak için otomatik başlatma durduruldu.`));
-            console.log(pc.gray(`[i] Bu kontrolü kapatmak istersen .env dosyasından OBS_STREAM_CHECK=false yapabilirsin.`));
 
             if (!obsState.connected && !obsAuthFailed) {
                 scheduleObsReconnect();
             }
 
-            const answer = await askOrAutoStart(pc.cyan(`\n[?] Projeyi yine de çalıştırmak ister misin? (E/H): `));
+            const answer = await askOrAutoStart(pc.cyan(`\n[?] OBS ile bağlantı kurulamadı / yayın aktif değil, devam edilsin mi? (E/H): `));
 
             if (answer === 'AUTO_OBS_READY') {
                 console.log(pc.green(`[+] OBS bağlantısı sağlandı ve YAYIN AKTİF! Proje otomatik başlatılıyor...`));
@@ -660,22 +1230,16 @@ async function baslat() {
         }
     }
 
-    if (barStartDate) {
-        console.log(pc.cyan(`[i] Donate Bar başlangıç tarihi: ${barStartDate.toLocaleDateString('tr-TR')} - Günümüz`));
-    }
-    if (top5StartDate) {
-        console.log(pc.cyan(`[i] Top 5 Bağışçı başlangıç tarihi: ${top5StartDate.toLocaleDateString('tr-TR')} - Günümüz`));
-    }
-    if (IGNORE_TEST_DONATES) {
-        console.log(pc.cyan(`[i] ByNoGame test bağışlarını yoksayma (ignore) aktif.`));
-    }
-    if (COUNT_TEST_DONATES) {
-        console.log(pc.yellow(`[i] Test bağışları (ByNoGame) toplam hesaplamalara DAHİL EDİLİYOR (COUNT_TEST_DONATES=true).`));
-    }
-    console.log(pc.green(`[+] API Key: ${API_KEY}`));
-
-    app.listen(PORT, () => {
-        console.log(pc.green(`[+] Nexus Widget ${HOST}:${PORT} üzerinde çalışıyor!`));
+    server.listen(PORT, () => {
+        console.log(pc.green(`[+] Nexus HTTPS & WSS Sunucusu https://${HOST}:${PORT} üzerinde çalışıyor!`));
+        console.log(pc.cyan(`[+] Hermes Köprüsü: ${HERMES_ACTIVATE ? pc.green(`AKTİF (Port ${HERMES_PORT} -> /api/hermes)`) : pc.red('KAPALI')}`));
+        console.log(pc.cyan(`\n--- TEMİZ OBS BROWSER SOURCE LİNKLERİ (TOKEN GEREKTİRMEZ) ---`));
+        console.log(pc.white(`Valorant   : https://${HOST}:${PORT}/valorant`));
+        console.log(pc.white(`Donates    : https://${HOST}:${PORT}/donates`));
+        console.log(pc.white(`Donate Bar : https://${HOST}:${PORT}/donate-bar`));
+        console.log(pc.white(`Top 5      : https://${HOST}:${PORT}/top5`));
+        console.log(pc.white(`Rewards    : https://${HOST}:${PORT}/rewards`));
+        console.log(pc.white(`Snowfall   : https://${HOST}:${PORT}/snowfall\n`));
     });
 
     fetchAndProcessDonates();
@@ -685,71 +1249,78 @@ async function baslat() {
 // ==========================================
 // API ROTALARI
 // ==========================================
-app.get('/api/top5', (req, res) => {
+app.get('/api/status', requireApiAuth, (req, res) => {
     return res.status(200).json({
         success: true,
+        statusCode: 200,
+        status: 'online',
+        protocol: 'HTTPS + WSS',
+        hermesActive: HERMES_ACTIVATE,
+        hermesPort: HERMES_PORT,
+        snowActive: hermesBridge ? hermesBridge.getSnowState().active : false,
+        wsClients: wss.clients.size,
+        trustedDevicesCount: Object.keys(trustedDevices).length,
+        isStreaming: obsState.isStreaming,
+        totalDonates,
+        timestamp: new Date().toISOString()
+    });
+});
+
+app.get('/api/top5', requireApiAuth, (req, res) => {
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
         title: TOP5_TITLE,
         startDate: top5StartDate ? top5StartDate.toISOString() : null,
         data: getTop5Donors()
     });
 });
 
-app.get('/api/donate-bar', (req, res) => {
-    const percentage = DONATE_BAR_TARGET_AMOUNT > 0 
-        ? Math.min(100, Number(((totalDonates / DONATE_BAR_TARGET_AMOUNT) * 100).toFixed(2)))
-        : 0;
-
+app.get('/api/donate-bar', requireApiAuth, (req, res) => {
     return res.status(200).json({
         success: true,
-        data: {
-            currentAmount: totalDonates,
-            targetAmount: DONATE_BAR_TARGET_AMOUNT,
-            targetText: DONATE_BAR_TARGET_TEXT,
-            color: DONATE_BAR_COLOR,
-            animation: DONATE_BAR_ANIMATION,
-            percentage: percentage,
-            startDate: barStartDate ? barStartDate.toISOString() : null,
-            countTestDonates: COUNT_TEST_DONATES
-        }
+        statusCode: 200,
+        data: getDonateBarPayload()
     });
 });
 
-app.get('/api/valorant', (req, res) => {
+app.get('/api/valorant', requireApiAuth, (req, res) => {
     return res.status(200).json({
         success: true,
+        statusCode: 200,
         data: valorantState
     });
 });
 
-app.get('/api/obs', (req, res) => {
+app.get('/api/obs', requireApiAuth, (req, res) => {
     return res.status(200).json({
         success: true,
+        statusCode: 200,
         streamCheckEnabled: OBS_STREAM_CHECK,
         forceMode: forceRunWithoutStream,
         data: obsState
     });
 });
 
-app.post('/api/rewards', (req, res) => {
-    const payload = req.body;
-    
-    if (!payload || !payload.id) {
-        return res.status(400).json({
-            success: false,
-            statusCode: 400,
-            error: 'Veri belirtilmedi veya id geçersiz'
-        });
-    }
+app.get('/api/snow', requireApiAuth, (req, res) => {
+    return res.status(200).json({
+        success: true,
+        statusCode: 200,
+        data: hermesBridge ? hermesBridge.getSnowState() : { active: false }
+    });
+});
 
+app.post('/api/rewards', requireApiAuth, (req, res) => {
+    const payload = req.body;
+    if (!payload || !payload.id) {
+        return res.status(400).json({ success: false, statusCode: 400, error: 'Bad Request: id eksik.' });
+    }
     const isAlreadyQueued = pendingRewards.some(item => item.id === payload.id);
     if (isAlreadyQueued || payload.id === lastRewardID) {
-        return res.status(409).json({
-            success: false,
-            error: 'Bu ödül zaten kuyrukta veya işlendi.'
-        });
+        return res.status(409).json({ success: false, statusCode: 409, error: 'Conflict: Ödül zaten işlendi.' });
     }
 
-    pendingRewards.push({
+    const rewardObj = {
         id: payload.id,
         event: payload.event,
         title: payload.title,
@@ -760,158 +1331,77 @@ app.post('/api/rewards', (req, res) => {
         color: payload.color || '#00f2fe',
         channel_chat_id: payload.channel_chat_id,
         createdAt: new Date().toISOString()
-    });
-    console.log(`[KICK REWARD] ${payload.username} -> "${payload.title}" kullandı. (ID: ${payload.id})`);
-    return res.status(201).json({
-        success: true,
-        message: 'Ödül başarıyla kuyruğa eklendi',
-        id: payload.id,
-        queue_size: pendingRewards.length
-    });
+    };
+
+    pendingRewards.push(rewardObj);
+    broadcastWS('REWARD_NEW', rewardObj);
+
+    return res.status(201).json({ success: true, statusCode: 201, id: payload.id });
 });
 
-app.get('/api/status', (req, res) => {
-    res.json({
-        status: 'online',
-        message: 'Nexus Widget API aktif ve çalışıyor!',
-        streamCheckEnabled: OBS_STREAM_CHECK,
-        obsConnected: obsState.connected,
-        obsAuthFailed: obsState.authFailed,
-        isStreaming: obsState.isStreaming,
-        forceMode: forceRunWithoutStream,
-        valorantReady: valorantState.ready,
-        totalDonates: totalDonates,
-        timestamp: new Date()
-    });
-});
-
-app.get('/api/donates', (req, res) => {
+app.get('/api/donates', requireApiAuth, (req, res) => {
     const scope = req.headers['scope'];
-    if (!scope) {
-        return res.status(400).json({
-            success: false,
-            statusCode: 400,
-            error: 'Scope belirtilmedi'
-        });
-    }
-    else if (scope == 'pending') {
-        return res.status(200).json({
-            success: true,
-            statusCode: 200,
-            scope: 'pending',
-            count: pendingDonates.length,
-            data: pendingDonates
-        });
-    }
-    else if (scope === 'full') {
-        return res.status(200).json({
-            success: true,
-            statusCode: 200,
-            scope: 'full',
-            count: donates.length,
-            data: donates
-        });
-    }
-    else {
-        return res.status(400).json({
-            success: false,
-            statusCode: 400,
-            error: 'Geçersiz scope'
-        });
-    }
+    if (scope === 'pending') return res.status(200).json({ success: true, statusCode: 200, data: pendingDonates });
+    if (scope === 'full') return res.status(200).json({ success: true, statusCode: 200, data: donates });
+    return res.status(400).json({ success: false, statusCode: 400, error: 'Bad Request: Geçersiz scope.' });
 });
 
-app.get('/api/rewards', (req, res) => {
-    return res.status(200).json({
-        success: true,
-        data: pendingRewards
-    });
+app.get('/api/rewards', requireApiAuth, (req, res) => {
+    return res.status(200).json({ success: true, statusCode: 200, data: pendingRewards });
 });
 
-app.delete('/api/donates', (req, res) => {
+app.delete('/api/donates', requireApiAuth, (req, res) => {
     const scope = req.headers['scope'];
     const id = req.headers['id'];
-    if (!scope) {
-        return res.status(400).json({
-            success: false,
-            error: 'Scope belirtilmedi',
-            statusCode: 400
-        });
+    if (scope !== 'pending' || !id) return res.status(400).json({ success: false, statusCode: 400, error: 'Bad Request' });
+
+    const initialLength = pendingDonates.length;
+    pendingDonates = pendingDonates.filter(item => item.id !== id);
+    if (pendingDonates.length < initialLength) {
+        broadcastWS('DONATE_ACKED', { id });
+        return res.status(200).json({ success: true, statusCode: 200 });
     }
-    else if (scope == 'pending') {
-        if (!id) {
-            return res.status(400).json({
-                success: false,
-                statusCode: 400,
-                error: 'Id belirtilmedi'
-            });
-        }
-        const initialLenght = pendingDonates.length;
-        pendingDonates = pendingDonates.filter(item => item.id !== id);
-        if (pendingDonates.length < initialLenght) {
-            return res.status(200).json({
-                success: true,
-                statusCode: 200,
-                scope: 'pending',
-                message: `ID: ${id} pending listesinden silindi`
-            });
-        } else {
-            return res.status(404).json({
-                success: false,
-                statusCode: 404,
-                scope: 'pending',
-                error: `ID: ${id} pending listesinde bulunamadı`
-            });
-        }
-    }
-    else {
-        return res.status(400).json({
-            success: false,
-            statusCode: 400,
-            error: 'Geçersiz scope'
-        });
-    }
+    return res.status(404).json({ success: false, statusCode: 404, error: 'Not Found' });
 });
 
-app.delete('/api/rewards', (req, res) => {
+app.delete('/api/rewards', requireApiAuth, (req, res) => {
     const targetId = req.headers['id'];
+    if (!targetId) return res.status(400).json({ success: false, statusCode: 400, error: 'Bad Request' });
 
-    if (!targetId) {
-        return res.status(400).json({
-            success: false,
-            message: 'Silinecek reward id başlığı eksik.'
-        });
-    }
-
+    const initialLength = pendingRewards.length;
     pendingRewards = pendingRewards.filter(item => item.id !== targetId);
-    lastRewardID = targetId;
+    if (pendingRewards.length === initialLength) return res.status(404).json({ success: false, statusCode: 404, error: 'Not Found' });
 
-    return res.json({
-        success: true,
-        message: `Ödül (${targetId}) silindi.`,
-        last_id: lastRewardID
-    });
+    lastRewardID = targetId;
+    broadcastWS('REWARD_ACKED', { id: targetId });
+    return res.status(200).json({ success: true, statusCode: 200 });
 });
 
-// Html Rotaları
-app.get('/donates', (req, res) => {
+// ==========================================
+// HTML OVERLAY ROTALARI (TERTEMİZ URL + TERMINAL ONAYLI)
+// ==========================================
+app.get('/donates', requireOverlayAuth, (req, res) => {
     res.sendFile(path.join(__dirname, 'templates', 'donates.html'));
 });
 
-app.get('/rewards', (req, res) => {
+app.get('/rewards', requireOverlayAuth, (req, res) => {
     res.sendFile(path.join(__dirname, 'templates', 'rewards.html'));
 });
 
-app.get('/valorant', (req, res) => {
+app.get('/valorant', requireOverlayAuth, (req, res) => {
     res.sendFile(path.join(__dirname, 'templates', 'valorant.html'));
 });
 
-app.get('/donate-bar', (req, res) => {
+app.get('/donate-bar', requireOverlayAuth, (req, res) => {
     res.sendFile(path.join(__dirname, 'templates', 'donate-bar.html'));
 });
 
-app.get('/top5', (req, res) => {
+app.get('/top5', requireOverlayAuth, (req, res) => {
     res.sendFile(path.join(__dirname, 'templates', 'top5.html'));
+});
+
+app.get('/snowfall', requireOverlayAuth, (req, res) => {
+    res.sendFile(path.join(__dirname, 'templates', 'snowfall.html'));
 });
 
 // Başlat

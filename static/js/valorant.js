@@ -1,6 +1,8 @@
 const VALO_API_URL = '/api/valorant';
 
-// Rank adına göre bar rengi belirleme
+let ws = null;
+let reconnectTimer = null;
+
 function getRankGradient(rankName) {
     const r = (rankName || '').toLowerCase();
     if (r.includes('iron')) return 'linear-gradient(90deg, #52525b, #a1a1aa)';
@@ -15,58 +17,102 @@ function getRankGradient(rankName) {
     return 'linear-gradient(90deg, #00f2fe, #4facfe)';
 }
 
-async function updateValorantWidget() {
+function renderValorantWidget(data) {
+    if (!data || !data.ready) return;
+
+    const widget = document.getElementById('valorant-widget');
+    const iconEl = document.getElementById('rank-icon');
+    const rankNameEl = document.getElementById('rank-name');
+    const lastChangeEl = document.getElementById('last-change');
+    const kpFillEl = document.getElementById('kp-bar-fill');
+    const currentKpEl = document.getElementById('current-kp');
+
+    if (data.icon && iconEl.src !== data.icon) {
+        iconEl.src = data.icon;
+    }
+
+    rankNameEl.innerText = data.rankName || 'Unranked';
+
+    const diff = Number(data.lastGameChange) || 0;
+    lastChangeEl.classList.remove('positive', 'negative', 'neutral');
+
+    if (diff > 0) {
+        lastChangeEl.innerText = `+${diff} KP`;
+        lastChangeEl.classList.add('positive');
+    } else if (diff < 0) {
+        lastChangeEl.innerText = `${diff} KP`;
+        lastChangeEl.classList.add('negative');
+    } else {
+        lastChangeEl.innerText = `0 KP`;
+        lastChangeEl.classList.add('neutral');
+    }
+
+    const kpValue = Math.max(0, Math.min(100, Number(data.kp) || 0));
+    kpFillEl.style.width = `${kpValue}%`;
+    kpFillEl.style.background = getRankGradient(data.rankName);
+    currentKpEl.innerText = kpValue;
+
+    widget.classList.remove('hidden');
+}
+
+async function fetchValorantFallback() {
     try {
-        const res = await fetch(VALO_API_URL);
+        const res = await fetch(VALO_API_URL, {
+            credentials: 'same-origin'
+        });
         if (!res.ok) return;
 
         const payload = await res.json();
-        if (!payload.success || !payload.data || !payload.data.ready) return;
-
-        const data = payload.data;
-        const widget = document.getElementById('valorant-widget');
-        const iconEl = document.getElementById('rank-icon');
-        const rankNameEl = document.getElementById('rank-name');
-        const lastChangeEl = document.getElementById('last-change');
-        const kpFillEl = document.getElementById('kp-bar-fill');
-        const currentKpEl = document.getElementById('current-kp');
-
-        // 1. Rank logosu
-        if (data.icon && iconEl.src !== data.icon) {
-            iconEl.src = data.icon;
+        if (payload.success && payload.data) {
+            renderValorantWidget(payload.data);
         }
-
-        // 2. Rank adı
-        rankNameEl.innerText = data.rankName || 'Unranked';
-
-        // 3. Son maç KP değişimi (+ yeşil, - kırmızı)
-        const diff = Number(data.lastGameChange) || 0;
-        lastChangeEl.classList.remove('positive', 'negative', 'neutral');
-
-        if (diff > 0) {
-            lastChangeEl.innerText = `+${diff} KP`;
-            lastChangeEl.classList.add('positive');
-        } else if (diff < 0) {
-            lastChangeEl.innerText = `${diff} KP`;
-            lastChangeEl.classList.add('negative');
-        } else {
-            lastChangeEl.innerText = `0 KP`;
-            lastChangeEl.classList.add('neutral');
-        }
-
-        // 4. KP bar genişliği ve rengi (0 - 100 arası sınırla)
-        const kpValue = Math.max(0, Math.min(100, Number(data.kp) || 0));
-        kpFillEl.style.width = `${kpValue}%`;
-        kpFillEl.style.background = getRankGradient(data.rankName);
-        currentKpEl.innerText = kpValue;
-
-        // Widget'ı görünür yap
-        widget.classList.remove('hidden');
     } catch (err) {
-        console.error('Valorant widget güncelleme hatası:', err);
+        console.error('[Valorant] REST fallback hatası:', err);
     }
 }
 
-// İlk açılışta hemen çek, ardından 15 saniyede bir güncelle
-updateValorantWidget();
-setInterval(updateValorantWidget, 15000);
+function connectWebSocket() {
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${wsProtocol}//${window.location.host}`;
+
+    ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => {
+        console.log('[Valorant] WSS bağlantısı kuruldu.');
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+    };
+
+    ws.onmessage = (event) => {
+        try {
+            const msg = JSON.parse(event.data);
+
+            if (msg.event === 'INITIAL_SYNC' && msg.data?.valorant) {
+                renderValorantWidget(msg.data.valorant);
+            } else if (msg.event === 'VALORANT_UPDATE' && msg.data) {
+                renderValorantWidget(msg.data);
+            }
+        } catch (err) {
+            console.error('[Valorant] WS mesaj çözümleme hatası:', err);
+        }
+    };
+
+    ws.onclose = (event) => {
+        if (event.code === 1008 || event.code === 4001 || event.code === 4003) {
+            console.error('[Valorant] Yetkilendirme reddedildi, yeniden bağlanma durduruldu.');
+            return;
+        }
+        console.warn('[Valorant] WSS bağlantısı kapandı. 3 saniye içinde yeniden bağlanılıyor...');
+        reconnectTimer = setTimeout(connectWebSocket, 3000);
+    };
+
+    ws.onerror = (err) => {
+        console.error('[Valorant] WSS hatası:', err);
+        ws.close();
+    };
+}
+
+connectWebSocket();
+fetchValorantFallback();

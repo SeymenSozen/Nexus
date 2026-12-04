@@ -1,8 +1,10 @@
 const TOP5_API_URL = '/api/top5';
-const DISPLAY_DURATION_MS = 10000; // Bağış geldiğinde 10 saniye ekranda kalır
+const DISPLAY_DURATION_MS = 10000;
 
 let lastSnapshot = null;
 let hideTimeout = null;
+let ws = null;
+let reconnectTimer = null;
 
 function escapeHtml(text) {
     const div = document.createElement('div');
@@ -42,43 +44,92 @@ function showWidgetFor10Seconds(widget) {
     }, DISPLAY_DURATION_MS);
 }
 
-async function checkTop5Updates() {
-    try {
-        const res = await fetch(TOP5_API_URL);
-        if (!res.ok) return;
+function handleTop5Data(title, donors, isSilentInitial = false) {
+    if (!Array.isArray(donors)) return;
 
-        const payload = await res.json();
-        if (!payload.success || !Array.isArray(payload.data)) return;
+    const widget = document.getElementById('top5-widget');
+    const titleEl = document.getElementById('top5-title');
+    const listEl = document.getElementById('top5-list');
 
-        const widget = document.getElementById('top5-widget');
-        const titleEl = document.getElementById('top5-title');
-        const listEl = document.getElementById('top5-list');
+    if (title && titleEl) {
+        titleEl.innerText = title;
+    }
 
-        if (payload.title) {
-            titleEl.innerText = payload.title;
+    const currentSnapshot = JSON.stringify(donors);
+
+    if (lastSnapshot === null || isSilentInitial) {
+        lastSnapshot = currentSnapshot;
+        if (donors.length > 0 && listEl) {
+            renderList(listEl, donors);
         }
+        return;
+    }
 
-        const currentSnapshot = JSON.stringify(payload.data);
-
-        // İlk açılışta mevcut listeyi sessizce kaydet (ekranı boğmamak için gizli kalır)
-        if (lastSnapshot === null) {
-            lastSnapshot = currentSnapshot;
-            if (payload.data.length > 0) {
-                renderList(listEl, payload.data);
-            }
-            return;
-        }
-
-        // Yeni bağış geldiğinde (liste veya tutarlar değiştiğinde) güncelle ve 10 sn göster
-        if (currentSnapshot !== lastSnapshot && payload.data.length > 0) {
-            lastSnapshot = currentSnapshot;
-            renderList(listEl, payload.data);
-            showWidgetFor10Seconds(widget);
-        }
-    } catch (err) {
-        console.error('Top 5 widget güncelleme hatası:', err);
+    if (currentSnapshot !== lastSnapshot && donors.length > 0) {
+        lastSnapshot = currentSnapshot;
+        if (listEl) renderList(listEl, donors);
+        if (widget) showWidgetFor10Seconds(widget);
     }
 }
 
-checkTop5Updates();
-setInterval(checkTop5Updates, 3000);
+async function fetchTop5Fallback() {
+    try {
+        const res = await fetch(TOP5_API_URL, {
+            credentials: 'same-origin'
+        });
+        if (!res.ok) return;
+
+        const payload = await res.json();
+        if (payload.success && Array.isArray(payload.data)) {
+            handleTop5Data(payload.title, payload.data, lastSnapshot === null);
+        }
+    } catch (err) {
+        console.error('[Top5] REST fallback hatası:', err);
+    }
+}
+
+function connectWebSocket() {
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${wsProtocol}//${window.location.host}`;
+
+    ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => {
+        console.log('[Top5] WSS bağlantısı kuruldu.');
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+    };
+
+    ws.onmessage = (event) => {
+        try {
+            const msg = JSON.parse(event.data);
+
+            if (msg.event === 'INITIAL_SYNC' && msg.data?.top5) {
+                handleTop5Data(msg.data.top5.title, msg.data.top5.list, lastSnapshot === null);
+            } else if (msg.event === 'TOP5_UPDATE' && msg.data) {
+                handleTop5Data(msg.data.title, msg.data.data, false);
+            }
+        } catch (err) {
+            console.error('[Top5] WS mesaj çözümleme hatası:', err);
+        }
+    };
+
+    ws.onclose = (event) => {
+        if (event.code === 1008 || event.code === 4001 || event.code === 4003) {
+            console.error('[Top5] Yetkilendirme reddedildi, yeniden bağlanma durduruldu.');
+            return;
+        }
+        console.warn('[Top5] WSS bağlantısı kapandı. 3 saniye içinde yeniden bağlanılıyor...');
+        reconnectTimer = setTimeout(connectWebSocket, 3000);
+    };
+
+    ws.onerror = (err) => {
+        console.error('[Top5] WSS hatası:', err);
+        ws.close();
+    };
+}
+
+connectWebSocket();
+fetchTop5Fallback();
